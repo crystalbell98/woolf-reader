@@ -13,12 +13,14 @@
 ## 怎么用
 
 - 点正文里的英文单词，看这句话里的词义和助记图。
+- 读《一间自己的房间》时，可在长句下方按颜色辨认主干、从句和修饰成分，点喇叭重听当前字幕。
 - 点「书架」切换三本书。
 - 生词记录只存在你自己的浏览器里，换设备或清除浏览器数据后不会保留。
 
 ## 下载
 
 - 全部助记卡：打开 [Releases](https://github.com/crystalbell98/woolf-reader/releases/latest)，下载 `woolf-word-cards.zip`。图片与网页里的词图相同。
+- [下载《一间自己的房间》Emma 英式英语全本朗读](https://github.com/crystalbell98/woolf-reader/releases/download/word-cards-v1/a-room-of-ones-own-emma.m4b)。有声书带章节目录。
 - 离线阅读：点本页右上角 Code → Download ZIP，解压后用浏览器打开 `index.html`。
 
 ## 来源与许可

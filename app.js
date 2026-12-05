@@ -249,15 +249,17 @@ let storageAvailable=true;
 function buildVocabulary(){
  if(vocabularyIndex?.bookId===book.id)return vocabularyIndex;
  const {refs,entries}=book.lookup;
- const all=new Map(),byCard=new Map(),defaults=new Map(),cardsForSentence=new Map();
+ const all=new Map(),byCard=new Map(),defaults=new Map(),cardsForSentence=new Map(),examples=new Map(),imageCues=new Map();
  for(const lesson of bookCards(book)){
   const words=new Map(),preset=new Map();
   for(const v of lesson.v){
+   if(book.roomAid&&v.image&&v.cue)imageCues.set(v.image,v.cue);
    if(!preset.has(v.readerId))preset.set(v.readerId,new Map());
    preset.get(v.readerId).set(v.w.toLowerCase(),v.w);
   }
   byCard.set(lesson.id,words);
-  function indexSentence(sid,text){
+  function indexSentence(sid,text,translation){
+   if(book.roomAid)examples.set(sid,{en:text,zh:translation});
    if(!cardsForSentence.has(sid))cardsForSentence.set(sid,new Set());
    cardsForSentence.get(sid).add(lesson.id);
    const forms=text.match(/[\p{L}]+(?:['’\-‐‑][\p{L}]+)*/gu)||[];
@@ -279,9 +281,9 @@ function buildVocabulary(){
   for(const passage of template.content.querySelectorAll('.passage[data-reader-id]')){
    const paragraph=passage.querySelector('blockquote');
    paragraph.querySelectorAll('small').forEach(el=>el.remove());
-   indexSentence(passage.dataset.readerId,paragraph.textContent);
+   indexSentence(passage.dataset.readerId,paragraph.textContent,passage.querySelector('.quote-translation')?.textContent);
    for(const note of paragraph.querySelectorAll('[data-footnote]')){
-    const id=note.dataset.footnote;indexSentence('note.'+id,book.footnotes[id].en);
+    const id=note.dataset.footnote;indexSentence('note.'+id,book.footnotes[id].en,book.footnotes[id].zh);
    }
   }
  }
@@ -297,7 +299,7 @@ function buildVocabulary(){
   }
   if(choices.size)storageAvailable=save(vocabularyStorage(),JSON.stringify(Object.fromEntries(choices)));
  }
- vocabularyIndex={bookId:book.id,all,byCard,defaults,choices,cardsForSentence};return vocabularyIndex;
+ vocabularyIndex={bookId:book.id,all,byCard,defaults,choices,cardsForSentence,examples,imageCues};return vocabularyIndex;
 }
 function readChoices(){
  const stored=read(vocabularyStorage());
@@ -321,6 +323,40 @@ function wordArtImage(art,alt,thumbnail=false){
  const source=art.asset?'data-asset="'+escapeHTML(art.asset)+'"':'src="'+escapeHTML(art.file)+'"';
  return '<img '+source+' alt="'+escapeHTML(alt)+'" decoding="async"'+(thumbnail?' loading="lazy"':'')+'>';
 }
+function roomWordCard(entry,sid,i){
+ const lex=book.roomAid.words, location=sid+':'+i;
+ const exact=lex.byOccurrence[location], cue=lex.senseCues[location];
+ const general=lex.byLemma[entry.displayLemma||entry.lemma]||lex.byLemma[entry.lemma];
+ const hint=exact||(!cue&&!entry.noArt?general:null);
+ const key=wordArtKey(entry);
+ const index=book.roomAid.mnemonics;
+ const conflict=index?.incompatible[location];
+ const generic=index&&!conflict&&!cue&&!entry.noArt&&(index.byImage[hint?.image]||index.byArt[key]||index.byLemma[entry.displayLemma||entry.lemma]);
+ const memo=index&&(index.cards[location]||index.cards[index.confirmed[location]]||index.cards[generic]);
+ const meaning=memo?.key===location?memo.meaning:exact?.zh||entry.zh;
+ const original=key&&book.lookup.art[key];
+ if(original&&!index?.draftArt?.[key]&&!index?.wrongSense?.[location]&&!cue&&!conflict){
+  return {art:original,meaning,cue:buildVocabulary().imageCues.get(original.asset)};
+ }
+ if(memo)return {art:{file:memo.image},memo,cue:memo.cue,meaning};
+ const art=conflict?null:hint?.image?{file:hint.image}:!cue&&key?book.lookup.art[key]:null;
+ return {art,hint,cue:exact?.cue||cue||hint?.cue||buildVocabulary().imageCues.get(art?.asset),meaning:exact?.zh||entry.zh};
+}
+function roomMnemonicFace(m,meaning){
+ const parts=m.parts.map(p=>'<span>'+escapeHTML(p.s)+'</span>').join('');
+ const clues=m.parts.map(p=>'<li><b lang="en">'+escapeHTML(p.s)+'</b> '+escapeHTML(p.meaning)+'</li>').join('');
+ return '<section class="room-mnemonic-face" data-memo-key="'+escapeHTML(m.key)+'"><h3 lang="en" aria-label="'+escapeHTML(m.head)+'">'+parts+'</h3>'+
+  '<p class="room-memo-brief">'+escapeHTML(m.brief||meaning)+'</p><ul class="room-memo-parts">'+clues+'</ul>'+
+  '<figure><img src="'+escapeHTML(m.image)+'" alt="'+escapeHTML(m.imageCue)+'" decoding="async"></figure>'+
+  '<p class="room-memo-line"><span class="room-memo-kind">'+escapeHTML(m.kind)+'</span>'+escapeHTML(m.cue)+'</p></section>';
+}
+function roomWordMarkup(ref,entry){
+ const item=roomWordCard(entry,ref.sid,ref.i);
+ if(item.memo)return '<article class="room-wordcard">'+roomMnemonicFace(item.memo,item.meaning)+'</article>';
+ if(!item.art)return '';
+ return '<figure class="room-wordcard vocab-art-full">'+wordArtImage(item.art,ref.form+' 的助记图')+
+  (item.cue?'<figcaption>'+escapeHTML(item.cue)+'</figcaption>':'')+'</figure>';
+}
 function vocabListMarkup(words,scope){
  const index=buildVocabulary(),items=[];
  for(const [lemma,first] of words){
@@ -335,8 +371,15 @@ function vocabListMarkup(words,scope){
  const rows=items.map(({lemma,ref,entry})=>{
   const key=escapeHTML(lemma),form=escapeHTML(ref.form||lemma);
   const artKey=wordArtKey(entry);
-  const thumbnail=artKey?'<button class="vocab-art-thumb" type="button" data-vocab-art="'+escapeHTML(artKey)+'" aria-label="放大 '+form+' 的助记图" aria-haspopup="dialog">'+wordArtImage(book.lookup.art[artKey],'',true)+'</button>':'';
-  return '<li data-vocab-lemma="'+key+'"><button type="button" class="vocab-word" lang="en" data-lookup-sid="'+escapeHTML(ref.sid)+'" data-lookup-i="'+ref.i+'" data-lookup-form="'+form+'">'+form+'</button><span class="vocab-meaning">'+escapeHTML(entry.zh)+'</span>'+thumbnail+'<button type="button" class="vocab-known" data-vocab-known="'+key+'" aria-label="'+key+'，会">会</button></li>';
+  const aid=book.roomAid&&roomWordCard(entry,ref.sid,ref.i);
+  let thumbnail='';
+  if(aid?.art){
+   const preview=aid.memo?{file:aid.memo.thumbnail}:aid.art;
+   thumbnail='<button type="button" class="vocab-art-thumb" data-room-word aria-label="放大 '+form+' 的助记图" aria-haspopup="dialog">'+wordArtImage(preview,'',true)+'</button>';
+  }else if(!aid&&artKey){
+   thumbnail='<button class="vocab-art-thumb" type="button" data-vocab-art="'+escapeHTML(artKey)+'" aria-label="放大 '+form+' 的助记图" aria-haspopup="dialog">'+wordArtImage(book.lookup.art[artKey],'',true)+'</button>';
+  }
+  return '<li data-vocab-lemma="'+key+'"><button type="button" class="vocab-word" lang="en" data-lookup-sid="'+escapeHTML(ref.sid)+'" data-lookup-i="'+ref.i+'" data-lookup-form="'+form+'">'+form+'</button><span class="vocab-meaning">'+escapeHTML(aid?.meaning||entry.zh)+'</span>'+thumbnail+'<button type="button" class="vocab-known" data-vocab-known="'+key+'" aria-label="'+key+'，会">会</button></li>';
  }).join('');
  const title=scope==='book'?'生词表':'本卡生词';
  const heading=scope==='book'?'h2':'h3';
@@ -414,8 +457,10 @@ function openLookup(anchor){
  const entry=book.lookup.entries[book.lookup.refs[sid][i]],form=anchor.dataset.lookupForm;
  const artKey=wordArtKey(entry),art=artKey&&book.lookup.art[artKey];
  const panel=document.createElement('aside');panel.id='word-lookup';panel.setAttribute('role','dialog');panel.setAttribute('aria-label',form+' 的释义');
- const same=entry.lemma===form.toLowerCase();
- panel.innerHTML='<div class="lookup-head"><div><h3 lang="en">'+escapeHTML(form)+'</h3><p>'+escapeHTML(entry.pos)+(same?'':' · '+escapeHTML(entry.lemma))+' · '+(entry.context?'语境释义':'常用义')+'</p></div><button class="lookup-close" type="button" aria-label="关闭释义">'+svg('x')+'</button></div><p class="lookup-meaning">'+escapeHTML(entry.zh)+'</p>'+(entry.phrase?'<p class="lookup-phrase"><b lang="en">'+escapeHTML(entry.phrase)+'</b>　'+escapeHTML(entry.phraseZh)+'</p>':'')+'<div class="lookup-actions"><button type="button" data-vocab-state="known">会</button><button type="button" data-vocab-state="unknown">不会</button>'+(art?'<button type="button" class="lookup-art-link" data-lookup-art aria-expanded="false">看助记卡</button>':'')+'</div>';
+ const headword=entry.displayLemma||entry.lemma;
+ const same=headword===form.toLowerCase();
+ const roomAid=book.roomAid&&roomWordCard(entry,sid,i);
+ panel.innerHTML='<div class="lookup-head"><div><h3 lang="en">'+escapeHTML(form)+'</h3><p>'+escapeHTML(entry.pos)+(same?'':' · '+escapeHTML(headword))+' · '+(entry.context?'语境释义':'常用义')+'</p></div><button class="lookup-close" type="button" aria-label="关闭释义">'+svg('x')+'</button></div><p class="lookup-meaning">'+escapeHTML(roomAid?.meaning||entry.zh)+'</p>'+(entry.phrase?'<p class="lookup-phrase"><b lang="en">'+escapeHTML(entry.phrase)+'</b>　'+escapeHTML(entry.phraseZh)+'</p>':'')+'<div class="lookup-actions"><button type="button" data-vocab-state="known">会</button><button type="button" data-vocab-state="unknown">不会</button>'+((roomAid?roomAid.art:art)?'<button type="button" class="lookup-art-link" data-lookup-art aria-expanded="false">看助记卡</button>':'')+'</div>';
  for(const button of panel.querySelectorAll('[data-vocab-state]')){
   const state=button.dataset.vocabState;
   button.setAttribute('aria-pressed',wordState(entry.lemma)===state);
@@ -424,7 +469,17 @@ function openLookup(anchor){
    changeChoices([[entry.lemma,state==='known'?{state}:{state,sid,i,form}]]);
   };
  }
- if(art){
+ if(roomAid?.art){
+  const button=panel.querySelector('[data-lookup-art]');
+  button.onclick=()=>{
+   const existing=panel.querySelector('.room-wordcard');
+   if(existing)existing.remove();
+   else{panel.insertAdjacentHTML('beforeend',roomWordMarkup({sid,i,form},entry));bindAssets(panel)}
+   panel.classList.toggle('with-art',!existing);
+   button.setAttribute('aria-expanded',String(!existing));button.textContent=existing?'看助记卡':'收起助记卡';
+   positionLookup();
+  };
+ }else if(!roomAid&&art){
   const b=panel.querySelector('[data-lookup-art]');
   b.onclick=()=>{
    const existing=panel.querySelector('.lookup-memory');
@@ -490,6 +545,18 @@ window.addEventListener('resize',positionLookup);
 document.addEventListener('scroll',event=>{if(activeLookup&&!activeLookup.panel.contains(event.target))positionLookup()},true);
 dlg.addEventListener('close',()=>{if(!dlg.open&&dlg.contains(narrationControl))stopNarration();dismissLookup()});
 
+const grammarRoles={main:'主干',coord:'并列',clause:'从句',mod:'修饰',aside:'插入'};
+function grammarMarkup(guide){
+ const blocks=guide.grammar.map(b=>{
+  const label=grammarRoles[b.role];
+  const terms=b.phrases.map(([term,zh])=>'<div class="grammar-term"><dt lang="en">'+escapeHTML(term)+'</dt><dd>'+escapeHTML(zh)+'</dd></div>').join('');
+  const en=b.runs.map(([text,marked])=>marked?'<span class="grammar-expression">'+escapeHTML(text)+'</span>':escapeHTML(text)).join('');
+  return '<li class="grammar-block" data-role="'+b.role+'"><header><b>'+label+'</b><span>'+escapeHTML(b.label)+'</span></header>'+
+   '<p lang="en" class="grammar-en">'+en+'</p><p class="grammar-gloss">'+escapeHTML(b.gloss)+'</p>'+
+   (terms?'<dl class="grammar-terms" aria-label="本块短语">'+terms+'</dl>':'')+'</li>';
+ }).join('');
+ return '<h3>长句拆读</h3><p class="room-main">'+escapeHTML(guide.main)+'</p><ol class="grammar-blocks">'+blocks+'</ol>';
+}
 function guideContents(row){
  const fields=row.start.split('.');
  const [chapter,paragraph]=fields[0]===book.id?fields.slice(1):fields;
@@ -536,6 +603,11 @@ function renderLiteraryPlate(body){
  }
  const supplementary=[...paper.children].filter(node=>node.matches('.memhead,.wordtiles,.source'));
  body.before(figure,translations,notes);
+ if(book.roomAid){
+  const breakdown=document.createElement('section');
+  breakdown.className='room-syntax';breakdown.hidden=true;
+  translations.after(breakdown);
+ }
  if(book.chapterTexts){
   const links=document.createElement('div');
   links.className='or-readlinks';
@@ -601,6 +673,42 @@ function fitCaptionTails(words,box,lineHeight,reserved){
   br.className='caption-wrap';
   crowded.wrapAfter.after(br);
  }
+}
+// 四行排完后，只有最后一栏确实只剩一行时，才把它接到前一页。
+function mergeShortCaptionTail(pages,words,box,lineHeight,reserved){
+ const columns=Math.round(pages.scrollWidth/box.width);
+ if(columns<2)return false;
+ const starts=new Map();
+ let tailRow=-1;
+ for(const item of words){
+  for(const rect of item.range.getClientRects()){
+   if(!rect.width||!rect.height)continue;
+   const col=Math.floor((rect.left+rect.width/2-box.left)/box.width);
+   if(!starts.has(col))starts.set(col,item);
+   if(col===columns-1){
+    const row=Math.floor((rect.top+rect.height/2-box.top)/lineHeight);
+    tailRow=Math.max(tailRow,row);
+    if(tailRow>0)return false;
+   }
+  }
+ }
+ if(tailRow!==0)return false;
+ // 超过两页时保留前面各页原来的开头，只让最后两页接起来。
+ const pins=[];
+ for(let col=1;col<columns-1;col++){
+  const gap=starts.get(col)?.gap;
+  if(!gap)return false;
+  pins.push(gap);
+ }
+ pages.querySelectorAll('.caption-wrap').forEach(el=>el.remove());
+ for(const gap of pins){
+  const pin=document.createElement('span');
+  pin.className='caption-page-start';pin.setAttribute('aria-hidden','true');
+  gap.after(pin);
+ }
+ pages.classList.add('caption-joined');
+ fitCaptionTails(words,pages.getBoundingClientRect(),lineHeight,reserved);
+ return true;
 }
 // 全文阅读按句排版。屏幕变窄或重新打开时，以原句和词的位置找回进度。
 function paginateFullBook(figure,caption,translations,guide){
@@ -674,7 +782,7 @@ function paginateFullBook(figure,caption,translations,guide){
   }
   spokenText=visibleWords.join(' ');
   if(first>=0&&(rememberFirst||word<0)){word=first;fragment=firstFragment}
-  frame.style.height=Math.min(lines,4)+'lh';
+  frame.style.height=Math.min(lines,pages.classList.contains('caption-joined')?5:4)+'lh';
   for(const button of sections[active].querySelectorAll('button,[data-lookup-i]')){
    const rect=button.getBoundingClientRect(),x=rect.left+rect.width/2;
    button.tabIndex=x>=box.left&&x<box.right?0:-1;
@@ -686,9 +794,12 @@ function paginateFullBook(figure,caption,translations,guide){
  function layout(){
   if(!figure.isConnected||!pages.clientWidth||active<0)return;
   pages.scrollLeft=0;
-  for(const br of sections[active].querySelectorAll('.caption-wrap'))br.remove();
+  pages.classList.remove('caption-joined');
+  for(const el of sections[active].querySelectorAll('.caption-wrap,.caption-page-start'))el.remove();
   const box=pages.getBoundingClientRect();width=box.width;
-  fitCaptionTails(words,box,parseFloat(getComputedStyle(pages).lineHeight),nav.getBoundingClientRect().width+8);
+  const line=parseFloat(getComputedStyle(pages).lineHeight),reserved=nav.getBoundingClientRect().width+8;
+  fitCaptionTails(words,box,line,reserved);
+  if(book.id==='room')mergeShortCaptionTail(pages,words,box,line,reserved);
   count=Math.max(1,Math.round(pages.scrollWidth/width));
   const pieces=word>=0?[...words[Math.min(word,words.length-1)].range.getClientRects()].filter(r=>r.width&&r.height):[];
   const rect=pieces[Math.min(fragment,pieces.length-1)];
@@ -703,6 +814,14 @@ function paginateFullBook(figure,caption,translations,guide){
   if(active>=0){sections[active].hidden=true;chinese[active].hidden=true}
   active=i;word=targetWord;fragment=targetFragment;
   const section=sections[i];section.hidden=false;chinese[i].hidden=false;
+  if(book.roomAid){
+   const breakdown=figure.parentElement.querySelector('.room-syntax');
+   const guide=book.roomAid.sentences[section.dataset.readerId];
+   breakdown.hidden=!guide;
+   if(guide){
+    breakdown.innerHTML=grammarMarkup(guide);
+   }else breakdown.replaceChildren();
+  }
   const p=section.querySelector('blockquote p');
   if(book.lookup)decorateLookup(p,section.dataset.readerId);
   if(!layoutWords.has(p))layoutWords.set(p,captionWordRanges(p));
@@ -982,6 +1101,10 @@ function sceneContext(c,word){
  return '<details class="review-scene"><summary>查看原句场景插画</summary><figure class="scene-figure"><button data-openplate="'+c.id+'" aria-label="放大插画：'+escapeHTML(description)+'">'+asset(key,'scene-img',description)+'</button><figcaption>'+escapeHTML(description)+'</figcaption></figure></details>';
 }
 function wordMemory(word){
+ if(word.memoKey&&book.roomAid?.mnemonics){
+  const m=book.roomAid.mnemonics.cards[word.memoKey];
+  if(m)return roomMnemonicFace(m,word.zh);
+ }
  if(word.lookupArt){
   const art=word.lookupArt;
   const src=art.asset?library.images[art.asset]:art.file;
@@ -1051,6 +1174,13 @@ document.addEventListener('click',ev=>{
   if(image)modal('阅读插画','<figure class="plate-full">'+asset(image.dataset.asset,'',image.alt)+'<figcaption>'+escapeHTML(image.alt)+'</figcaption></figure>',true);
   if(image&&book.id==='room')speakCaption(true);
   return;
+ }
+ if('roomWord' in a&&book.roomAid){
+  const d=b.closest('[data-vocab-lemma]').querySelector('.vocab-word').dataset;
+  const ref={sid:d.lookupSid,i:Number(d.lookupI),form:d.lookupForm};
+  const entry=book.lookup.entries[book.lookup.refs[ref.sid][ref.i]];
+  b.focus({preventScroll:true});
+  modal(ref.form+' · 助记卡',roomWordMarkup(ref,entry),true);return;
  }
  if(a.vocabArt&&book.lookup){
   const row=b.closest('[data-vocab-lemma]'),art=book.lookup.art[a.vocabArt];
